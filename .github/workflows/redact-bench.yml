@@ -1,0 +1,47 @@
+name: redact coverage benchmark
+# Measures what redact.String hides and leaks on 67 fake credential formats, on upstream main
+# and on main with open PRs #458 and #419 merged. All credentials are fake and built at run time.
+on:
+  push:
+    branches: [bench/redact-coverage]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upstream main, and main with PRs #458 and #419
+        run: |
+          cp -r bench/redactbench /tmp/redactbench
+          git clone -q https://github.com/StaysUp/agentbus.git /tmp/agentbus
+          cd /tmp/agentbus
+          git fetch -q origin pull/458/head:pr458 pull/419/head:pr419
+          git checkout -q -b main-plus-prs origin/main
+          git -c user.name=bench -c user.email=bench@localhost merge -q --no-edit pr458
+          git -c user.name=bench -c user.email=bench@localhost merge -q --no-edit pr419
+          git checkout -q main
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: /tmp/agentbus/go.mod
+      - name: Run their tests and the benchmark on both
+        working-directory: /tmp/agentbus
+        run: |
+          for b in main main-plus-prs; do
+            git checkout -q "$b"
+            mkdir -p bench && rm -rf bench/redactbench && cp -r /tmp/redactbench bench/
+            echo "$b $(git rev-parse --short HEAD)" >> /tmp/heads.txt
+            go test -count=1 ./redact/...
+            go test -count=1 -v -run 'TestRedactBench|TestFalseAlarms|TestSecretNames' ./bench/redactbench/ > "/tmp/$b.txt"
+          done
+      - name: Summary
+        run: |
+          { echo "## redact.String coverage: main → main + #458 + #419"; echo; sed 's/^/- /' /tmp/heads.txt; echo
+            echo "H = hidden in all 25 trials, L = leaked whole, P = partly leaked; **X→Y** = changed by the PRs."; echo
+            awk -f bench/redactbench/matrix.awk /tmp/main.txt /tmp/main-plus-prs.txt; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: redact-bench-output
+          path: /tmp/main*.txt
